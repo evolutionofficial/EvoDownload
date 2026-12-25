@@ -1,0 +1,339 @@
+'use strict';
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const $ = (id) => document.getElementById(id);
+
+const QUALITY = {
+  mp3: [['320', '320 kbps'], ['192', '192 kbps']],
+  mp4: [['best', 'Tertinggi'], ['1080', '1080p'], ['720', '720p']],
+};
+const cfg = { folder: '', format: 'mp3', mp3: '320', mp4: 'best', parallel: 3, tags: true, playlist: true, subfolder: true };
+const items = new Map(); // id -> item, urut sesuai antrean
+let paused = false;
+let seq = 0;
+const runId = Date.now().toString(36);
+
+/* ---------- Link ---------- */
+const findLinks = (text) => {
+  // Pisahkan juga link yang menempel tanpa spasi: "https://a...https://b..."
+  const spaced = text.replace(/(https?:\/\/)/gi, '\n$1');
+  const found = spaced.match(/(?:https?:\/\/|(?:www\.|m\.|music\.)?youtube\.com\/|youtu\.be\/)[^\s<>"'`]+/gi) || [];
+  return [...new Set(found.map((u) => u.replace(/[),.;\]]+$/, '')).map((u) => (/^https?:/i.test(u) ? u : 'https://' + u)))];
+};
+
+const videoId = (u) => {
+  if (/(^|\.)youtu\.be$/.test(u.hostname)) return u.pathname.slice(1).split('/')[0];
+  return u.searchParams.get('v') || (u.pathname.match(/^\/(?:shorts|live|embed)\/([\w-]+)/) || [])[1] || '';
+};
+
+/** Tentukan apakah link berisi satu video atau daftar. */
+function classify(raw) {
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  const yt = /(^|\.)(youtube\.com|youtu\.be)$/.test(u.hostname);
+  if (!yt) return { url: raw, key: raw, many: false };
+  const v = videoId(u);
+  const list = u.searchParams.get('list');
+  // "Mix" (RD...) dibuat YouTube tanpa ujung, jadi ambil videonya saja.
+  if (v && (!list || list.startsWith('RD') || !cfg.playlist)) return { url: `https://www.youtube.com/watch?v=${v}`, key: v, vid: v, many: false };
+  if (list) return { url: `https://www.youtube.com/playlist?list=${list}`, key: list, many: true };
+  return { url: raw, key: raw, many: true };
+}
+
+/* ---------- Tampilan ---------- */
+const masks = Array.from({ length: 12 }, (_, k) => {
+  let bars = '';
+  for (let i = 0; i < 110; i++) {
+    const h = 14 + 84 * Math.abs(Math.sin(i * 0.31 + k) * Math.sin(i * 0.083 * (1 + k / 9) + k * 2) * 0.75 + Math.sin(i * 1.7 + k * 3) * 0.25);
+    bars += `<rect x="${i * 4}" y="${((100 - h) / 2).toFixed(1)}" width="2.4" height="${h.toFixed(1)}" rx="1.2"/>`;
+  }
+  return `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 100" preserveAspectRatio="none">${bars}</svg>`)}")`;
+});
+const fmtSize = (b) => (b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB');
+const fmtTime = (s) => {
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, d = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${d}` : `${m}:${d}`;
+};
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+};
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('on'), 4200);
+}
+
+function explain(e) {
+  e = String(e);
+  if (/not a bot|HTTP Error 429/i.test(e)) return 'YouTube membatasi permintaan sementara. Tunggu beberapa menit, lalu ulangi.';
+  if (/confirm your age|age.restricted/i.test(e)) return 'Video dibatasi umur dan perlu login, jadi tidak bisa diunduh.';
+  if (/private/i.test(e)) return 'Video ini privat.';
+  if (/members.only|join this channel/i.test(e)) return 'Video ini khusus member channel.';
+  if (/unavailable|removed|terminated|does not exist/i.test(e)) return 'Video tidak tersedia atau sudah dihapus.';
+  if (/getaddrinfo|resolve|timed out|10060|11001|connection/i.test(e)) return 'Koneksi internet terputus. Ulangi setelah tersambung.';
+  if (/No space left|not enough space/i.test(e)) return 'Ruang di drive tujuan habis.';
+  if (/HTTP Error 403|signature|nsig|Requested format/i.test(e)) return 'YouTube berubah. Tekan "Perbarui yt-dlp" di bawah, lalu ulangi.';
+  return e.replace(/^ERROR:\s*/, '').slice(0, 220);
+}
+const permanent = (e) => /private|unavailable|removed|terminated|does not exist|confirm your age|members.only|not a bot|space|Unsupported URL|Folder/i.test(String(e));
+
+function build(it) {
+  const li = el('li', 'item');
+  li.style.setProperty('--mask', masks[it.n % masks.length]);
+  const img = el('img', 'thumb');
+  img.alt = '';
+  img.loading = 'lazy';
+  img.onerror = () => img.removeAttribute('src');
+  const mid = el('div');
+  mid.style.minWidth = 0;
+  const title = el('div', 'title');
+  const info = el('div', 'info');
+  const a = el('span'), b = el('span');
+  info.append(a, b);
+  mid.append(title, el('div', 'wave'), info);
+  const act = el('div', 'act');
+  li.append(img, mid, act);
+  it.ui = { li, img, title, a, b, act };
+  $('list').append(li);
+  draw(it);
+}
+
+const LABEL = { read: 'Membuka daftar video', wait: 'Menunggu', start: 'Menyiapkan', load: 'Mengunduh', convert: 'Mengolah file', done: 'Selesai', error: 'Gagal', stop: 'Dibatalkan' };
+
+function draw(it) {
+  const { li, img, title, a, b, act } = it.ui;
+  if (li.dataset.s !== it.s) {
+    li.dataset.s = it.s;
+    act.replaceChildren();
+    const add = (label, fn) => { const x = el('button', '', label); x.onclick = fn; act.append(x); };
+    if (it.s === 'done') add('Tampilkan', () => invoke('reveal', { path: it.path }).catch(toast));
+    else if (it.s === 'error' || it.s === 'stop') { add('Ulangi', () => retry(it)); add('Hapus', () => remove(it)); }
+    else add('Batal', () => cancel(it));
+  }
+  title.textContent = it.title || it.url;
+  title.title = it.title || it.url;
+  if (it.vid && !img.src) img.src = `https://i.ytimg.com/vi/${encodeURIComponent(it.vid)}/mqdefault.jpg`;
+  li.style.setProperty('--p', it.s === 'done' || it.s === 'convert' ? 1 : it.p || 0);
+  a.textContent = it.s === 'load' ? `${Math.round((it.p || 0) * 100)}%` : LABEL[it.s];
+  a.style.flex = 'none';
+  if (it.s === 'error') b.textContent = it.err;
+  else if (it.s === 'load') b.textContent = [it.speed && fmtSize(it.speed) + '/dtk', it.eta != null && 'sisa ' + fmtTime(it.eta)].filter(Boolean).join(', ');
+  else b.textContent = [it.fmt.toUpperCase(), it.size && fmtSize(it.size), it.dur && fmtTime(it.dur), it.by].filter(Boolean).join('  ·  ');
+}
+
+let sumQueued = false;
+function summary() {
+  if (sumQueued) return;
+  sumQueued = true;
+  requestAnimationFrame(() => {
+    sumQueued = false;
+    const n = { done: 0, error: 0, stop: 0, wait: 0, active: 0 };
+    for (const it of items.values()) n[it.s in n ? it.s : 'active']++;
+    const all = items.size;
+    $('empty').hidden = all > 0;
+    $('list').hidden = $('total').hidden = $('head').hidden = all === 0;
+    $('count').textContent = `${n.done} dari ${all} selesai`;
+    $('detail').textContent = [
+      n.active && `${n.active} berjalan`, n.wait && `${n.wait} menunggu${paused ? ' (dijeda)' : ''}`,
+      n.error && `${n.error} gagal`, n.stop && `${n.stop} dibatalkan`,
+    ].filter(Boolean).join(', ') || 'Semua file ada di folder simpanmu';
+    $('total').firstElementChild.style.transform = `scaleX(${all ? n.done / all : 0})`;
+    $('pause').hidden = !(n.wait || n.active);
+    $('pause').textContent = paused ? 'Lanjutkan' : 'Jeda';
+    $('stopAll').hidden = !(n.wait || n.active);
+    $('retryAll').hidden = !n.error;
+    $('clear').hidden = !n.done;
+  });
+}
+function set(it, patch) { Object.assign(it, patch); if (items.has(it.id)) draw(it); summary(); }
+
+/* ---------- Antrean ---------- */
+function enqueue(src, opt) {
+  const key = `${src.key}|${opt.fmt}|${opt.quality}`;
+  for (const o of items.values()) if (o.key === key && o.s !== 'error' && o.s !== 'stop') return false;
+  const n = seq++;
+  const it = { id: `${runId}x${n}`, n, ...src, ...opt, key, s: src.many ? 'read' : 'wait', tries: 0 };
+  items.set(it.id, it);
+  build(it);
+  return it;
+}
+
+async function openList(it) {
+  try {
+    const r = await invoke('expand', { id: it.id, url: it.url });
+    if (!items.has(it.id) || it.s === 'stop') return;
+    if (!r.items.length) return set(it, { s: 'error', err: 'Tidak ada video di link ini.' });
+    const opt = { fmt: it.fmt, quality: it.quality, folder: it.folder, tags: it.tags, sub: it.useSub && r.title ? r.title : null };
+    let same = 0;
+    for (const v of r.items) {
+      const vid = /^[\w-]{11}$/.test(v.id || '') ? v.id : '';
+      if (!enqueue({ url: v.url, key: vid || v.url, vid, title: v.title, dur: v.duration, by: v.uploader, many: false }, opt)) same++;
+    }
+    remove(it);
+    toast(`${r.items.length - same} video dari "${r.title || 'daftar'}" masuk antrean${same ? `, ${same} sudah ada` : ''}.`);
+  } catch (e) {
+    if (it.s !== 'stop') set(it, { s: 'error', err: explain(e) });
+  }
+  pump();
+}
+
+function pump() {
+  summary();
+  if (paused) return;
+  let free = cfg.parallel;
+  for (const it of items.values()) if (it.busy) free--;
+  for (const it of items.values()) {
+    if (free <= 0) return;
+    if (it.s !== 'wait' || it.busy) continue;
+    free--;
+    it.busy = true;
+    set(it, { s: 'start', p: 0, parts: 0 });
+    invoke('start_job', { job: { id: it.id, url: it.url, folder: it.folder, subfolder: it.sub || null, format: it.fmt, quality: it.quality, tags: it.tags } })
+      .catch((e) => { it.busy = false; set(it, { s: 'error', err: explain(e) }); pump(); });
+  }
+}
+
+listen('job', ({ payload: { id, kind, data } }) => {
+  const it = items.get(id);
+  if (!it) return;
+  if (kind === 'done' || kind === 'error' || kind === 'cancelled') it.busy = false;
+  if (kind === 'done') set(it, { s: 'done', path: data.path, size: data.size });
+  else if (kind === 'cancelled') { if (it.s !== 'wait') set(it, { s: 'stop' }); }
+  else if (it.s === 'stop') { /* sudah dibatalkan, abaikan sisa laporan */ }
+  else if (kind === 'meta') set(it, { title: data.title || it.title, dur: data.duration || it.dur, by: data.uploader || it.by });
+  else if (kind === 'progress') {
+    const total = data.total_bytes || data.total_bytes_estimate;
+    // MP4 mengunduh gambar lalu suara: batang tidak boleh mundur di bagian kedua.
+    const p = total ? Math.min(1, data.downloaded_bytes / total) : 0;
+    set(it, { s: p >= 1 ? 'convert' : 'load', p: it.fmt === 'mp4' ? Math.max(it.p || 0, p) : p, speed: data.speed, eta: data.eta });
+  } else if (kind === 'error') {
+    if (++it.tries < 2 && !permanent(data)) set(it, { s: 'wait' });
+    else set(it, { s: 'error', err: explain(data) });
+  }
+  if (!it.busy) pump();
+});
+
+function cancel(it) {
+  const live = it.busy || it.s === 'read';
+  set(it, { s: 'stop' });
+  if (live) invoke('cancel_job', { id: it.id });
+}
+function retry(it) {
+  if (it.busy) return toast('Masih menghentikan unduhan sebelumnya, coba sebentar lagi.');
+  it.tries = 0;
+  if (it.many) { set(it, { s: 'read' }); openList(it); } else { set(it, { s: 'wait', p: 0 }); pump(); }
+}
+function remove(it) { it.ui.li.remove(); items.delete(it.id); summary(); }
+
+/* ---------- Form ---------- */
+let links = [];
+function readLinks() {
+  links = findLinks($('links').value);
+  $('found').textContent = links.length ? `${links.length} link siap` : 'Belum ada link';
+  $('wipe').hidden = !$('links').value;
+  $('go').disabled = !links.length;
+  $('go').textContent = links.length > 1 ? `Download ${links.length} link` : 'Download';
+}
+function insertLinks(text) {
+  const found = findLinks(text);
+  if (!found.length) return false;
+  $('links').value = [...new Set([...findLinks($('links').value), ...found])].join('\n') + '\n';
+  $('links').scrollTop = $('links').scrollHeight;
+  readLinks();
+  return true;
+}
+document.addEventListener('paste', (e) => {
+  const text = e.clipboardData.getData('text');
+  if (insertLinks(text)) e.preventDefault();
+  else if (e.target !== $('links')) toast('Tidak ada link di clipboard.');
+});
+$('links').addEventListener('input', readLinks);
+$('links').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) $('go').click(); });
+$('wipe').onclick = () => { $('links').value = ''; readLinks(); $('links').focus(); };
+
+$('go').onclick = () => {
+  const opt = { fmt: cfg.format, quality: cfg[cfg.format] || 'best', folder: cfg.folder, tags: cfg.tags, useSub: cfg.subfolder };
+  let same = 0, bad = 0;
+  const lists = [];
+  for (const raw of links) {
+    const src = classify(raw);
+    if (!src) { bad++; continue; }
+    const it = enqueue(src, opt);
+    if (!it) same++;
+    else if (it.many) lists.push(it);
+  }
+  if (same || bad) toast([same && `${same} link sudah ada di antrean.`, bad && `${bad} link tidak valid.`].filter(Boolean).join(' '));
+  $('links').value = '';
+  readLinks();
+  pump();
+  (async () => { for (const it of lists) if (it.s === 'read') await openList(it); })();
+};
+
+const save = () => invoke('save_config', { config: cfg }).catch((e) => toast('Pengaturan tidak tersimpan: ' + e));
+function showForm() {
+  for (const b of $('formats').children) {
+    b.setAttribute('aria-checked', b.dataset.f === cfg.format);
+    b.tabIndex = b.dataset.f === cfg.format ? 0 : -1;
+  }
+  const q = QUALITY[cfg.format];
+  $('quality').replaceChildren(...(q || [['best', 'Tanpa kompresi tambahan']]).map(([v, t]) => new Option(t, v)));
+  if (cfg.format === 'm4a') $('quality').options[0].text = 'Tertinggi';
+  $('quality').disabled = !q;
+  $('quality').value = cfg[cfg.format] || 'best';
+  $('parallel').value = cfg.parallel;
+  for (const k of ['tags', 'playlist', 'subfolder']) $(k).checked = cfg[k];
+  $('folderName').textContent = cfg.folder.split(/[\\/]/).filter(Boolean).pop() || cfg.folder;
+  $('folderPath').textContent = cfg.folder;
+  $('folder').title = cfg.folder;
+}
+$('formats').onclick = (e) => { const f = e.target.dataset.f; if (f) { cfg.format = f; showForm(); save(); } };
+$('formats').onkeydown = (e) => {
+  const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (!d) return;
+  const all = [...$('formats').children];
+  const next = all[(all.indexOf(e.target) + d + all.length) % all.length];
+  next.click(); next.focus();
+};
+$('quality').onchange = (e) => { cfg[cfg.format] = e.target.value; save(); };
+$('parallel').onchange = (e) => { cfg.parallel = +e.target.value; save(); pump(); };
+for (const k of ['tags', 'playlist', 'subfolder']) $(k).onchange = (e) => { cfg[k] = e.target.checked; save(); };
+$('folder').onclick = async () => {
+  const p = await invoke('pick_folder', { current: cfg.folder });
+  if (p) { cfg.folder = p; showForm(); save(); }
+};
+$('openFolder').onclick = () => invoke('open_folder', { path: cfg.folder }).catch(toast);
+$('pause').onclick = () => { paused = !paused; pump(); };
+$('stopAll').onclick = () => { for (const it of items.values()) if (it.busy || it.s === 'wait' || it.s === 'read') cancel(it); };
+$('retryAll').onclick = () => { for (const it of [...items.values()]) if (it.s === 'error') retry(it); };
+$('clear').onclick = () => { for (const it of [...items.values()]) if (it.s === 'done') remove(it); };
+
+async function engine(update) {
+  $('update').disabled = true;
+  $('version').textContent = update ? 'Memperbarui yt-dlp…' : 'Memeriksa yt-dlp…';
+  try {
+    $('version').textContent = `yt-dlp ${await invoke('engine', { update })}`;
+    $('engine').classList.remove('bad');
+    if (update) toast('yt-dlp sudah versi terbaru.');
+  } catch (e) {
+    $('version').textContent = String(e);
+    $('engine').classList.add('bad');
+  }
+  $('update').disabled = false;
+}
+$('update').onclick = () => {
+  if ([...items.values()].some((i) => i.busy)) return toast('Tunggu unduhan selesai dulu, lalu perbarui.');
+  engine(true);
+};
+
+document.querySelector('#empty .wave').style.setProperty('--mask', masks[4]);
+invoke('load_config').then((c) => { Object.assign(cfg, c); showForm(); });
+readLinks();
+summary();
+engine(false);
+$('links').focus();

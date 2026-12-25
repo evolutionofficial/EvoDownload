@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Evo Download</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<section class="side">
+  <h1>Evo Download</h1>
+  <div class="paste">
+    <textarea id="links" spellcheck="false" aria-label="Link YouTube" placeholder="Tempel link YouTube di sini.&#10;Boleh satu, boleh ratusan.&#10;Link playlist dan channel juga bisa."></textarea>
+    <footer><span id="found"></span><button id="wipe" hidden>Kosongkan</button></footer>
+  </div>
+  <div class="group">
+    <div class="chips" id="formats" role="radiogroup" aria-label="Format">
+      <button role="radio" data-f="mp3">MP3</button><button role="radio" data-f="wav">WAV</button><button role="radio" data-f="flac">FLAC</button><button role="radio" data-f="m4a">M4A</button><button role="radio" data-f="mp4">Video</button>
+    </div>
+    <label class="row">Kualitas <select id="quality"></select></label>
+    <label class="row">Unduh bersamaan <select id="parallel"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+    <label class="row switch">Ambil seluruh isi playlist <input type="checkbox" id="playlist"></label>
+    <label class="row switch">Subfolder per playlist <input type="checkbox" id="subfolder"></label>
+    <label class="row switch">Sertakan sampul dan info lagu <input type="checkbox" id="tags"></label>
+  </div>
+  <button class="folder" id="folder">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 6h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+    <div><b id="folderName"></b><small id="folderPath"></small></div><em>Ganti</em>
+  </button>
+  <button class="go" id="go" disabled>Download</button>
+</section>
+<main class="main">
+  <header class="head" id="head" hidden>
+    <div><div class="count" id="count"></div><p id="detail"></p></div>
+    <div class="tools">
+      <button id="retryAll">Ulangi yang gagal</button>
+      <button id="clear">Bersihkan yang selesai</button>
+      <button id="stopAll">Batalkan semua</button>
+      <button id="pause">Jeda</button>
+    </div>
+  </header>
+  <div class="total" id="total" hidden><i></i></div>
+  <ul class="list" id="list" hidden></ul>
+  <div class="empty" id="empty">
+    <div class="wave"></div>
+    <h2>Antrean masih kosong</h2>
+    <p>Tekan Ctrl+V di mana saja untuk menempel link, pilih format, lalu Download.</p>
+  </div>
+  <footer class="engine" id="engine"><span id="version"></span><div><button id="openFolder">Buka folder simpan</button> <button id="update">Perbarui yt-dlp</button></div></footer>
+</main>
+<div class="toast" id="toast" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>
