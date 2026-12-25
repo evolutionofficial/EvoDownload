@@ -138,6 +138,8 @@ function summary() {
     const all = items.size;
     $('empty').hidden = all > 0;
     $('list').hidden = $('total').hidden = $('head').hidden = all === 0;
+    $('badge').hidden = !(n.wait || n.active);
+    $('badge').textContent = n.wait + n.active;
     $('count').textContent = `${n.done} dari ${all} selesai`;
     $('detail').textContent = [
       n.active && `${n.active} berjalan`, n.wait && `${n.wait} menunggu${paused ? ' (dijeda)' : ''}`,
@@ -233,29 +235,204 @@ function remove(it) { it.ui.li.remove(); items.delete(it.id); summary(); }
 
 /* ---------- Form ---------- */
 let links = [];
+const keyOf = (raw) => (classify(raw) || { key: raw }).key;
+const inputs = () => [...$('rows').querySelectorAll('input')];
+
+function addRow(value = '') {
+  const row = el('div', 'link');
+  const input = el('input');
+  input.value = value;
+  input.placeholder = 'Tempel link YouTube';
+  input.spellcheck = false;
+  input.setAttribute('aria-label', 'Link YouTube');
+  input.oninput = readLinks;
+  input.onkeydown = (e) => {
+    if (e.key !== 'Enter') return;
+    if (e.ctrlKey) return $('go').click();
+    (inputs().find((i) => !i.value.trim()) || addRow()).focus();
+  };
+  const x = el('button', '', '✕');
+  x.title = 'Hapus link ini';
+  x.setAttribute('aria-label', 'Hapus link ini');
+  x.onclick = () => { row.remove(); if (!inputs().length) addRow(); readLinks(); };
+  row.append(input, x);
+  $('rows').append(row);
+  row.scrollIntoView({ block: 'nearest' });
+  return input;
+}
 function readLinks() {
-  links = findLinks($('links').value);
+  const seen = new Map();
+  for (const i of inputs()) {
+    const found = findLinks(i.value);
+    i.parentElement.classList.toggle('bad', !!i.value.trim() && !found.length);
+    i.title = i.value;
+    for (const u of found) if (!seen.has(keyOf(u))) seen.set(keyOf(u), u);
+  }
+  links = [...seen.values()];
   $('found').textContent = links.length ? `${links.length} link siap` : 'Belum ada link';
-  $('wipe').hidden = !$('links').value;
+  $('wipe').hidden = !inputs().some((i) => i.value);
   $('go').disabled = !links.length;
   $('go').textContent = links.length > 1 ? `Download ${links.length} link` : 'Download';
+  markAdded();
 }
-function insertLinks(text) {
+/** Isi kolom kosong lebih dulu, lalu buat kolom baru: satu link satu kolom. */
+function insertLinks(text, first) {
   const found = findLinks(text);
   if (!found.length) return false;
-  $('links').value = [...new Set([...findLinks($('links').value), ...found])].join('\n') + '\n';
-  $('links').scrollTop = $('links').scrollHeight;
+  const have = new Set(links.map(keyOf));
+  for (const u of found) {
+    if (have.has(keyOf(u))) continue;
+    have.add(keyOf(u));
+    const slot = first && !first.value.trim() ? first : inputs().find((i) => !i.value.trim());
+    if (slot) slot.value = u; else addRow(u);
+  }
   readLinks();
   return true;
 }
+function clearRows() { $('rows').replaceChildren(); addRow(); readLinks(); }
+
 document.addEventListener('paste', (e) => {
-  const text = e.clipboardData.getData('text');
-  if (insertLinks(text)) e.preventDefault();
-  else if (e.target !== $('links')) toast('Tidak ada link di clipboard.');
+  const t = e.target, inRow = t.closest?.('.link');
+  if (t.matches?.('input') && !inRow) return; // kotak pencarian menempel seperti biasa
+  if (inRow && t.value && t.selectionStart === 0 && t.selectionEnd === t.value.length) { t.value = ''; readLinks(); }
+  if (insertLinks(e.clipboardData.getData('text'), inRow && t)) e.preventDefault();
+  else if (!inRow) toast('Tidak ada link di clipboard.');
 });
-$('links').addEventListener('input', readLinks);
-$('links').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) $('go').click(); });
-$('wipe').onclick = () => { $('links').value = ''; readLinks(); $('links').focus(); };
+$('more').onclick = () => addRow().focus();
+$('wipe').onclick = () => { clearRows(); inputs()[0].focus(); };
+
+/* ---------- Cari & putar YouTube ---------- */
+let hits = [], playing = null, find = { q: '', count: 0, id: '' }, findSeq = 0;
+const linkOf = (vid) => `https://www.youtube.com/watch?v=${vid}`;
+const fmtViews = (n) => new Intl.NumberFormat('id', { notation: 'compact' }).format(n) + ' x ditonton';
+
+function showTab(name) {
+  for (const [tab, view] of [['tabQueue', 'queue'], ['tabSearch', 'search']]) {
+    $(tab).setAttribute('aria-selected', view === name);
+    $(view).hidden = view !== name;
+  }
+  if (name === 'search') $('q').focus();
+}
+$('tabQueue').onclick = () => showTab('queue');
+$('tabSearch').onclick = () => showTab('search');
+
+function markAdded() {
+  const have = new Set(links.map(keyOf));
+  const mark = (btn, vid) => { const on = have.has(vid); btn.disabled = on; btn.textContent = on ? 'Sudah di daftar' : 'Tambah ke daftar'; };
+  for (const h of hits) mark(h.add, h.vid);
+  if (playing) mark($('nowAdd'), playing.vid);
+}
+const copy = (vid) => navigator.clipboard.writeText(linkOf(vid)).then(() => toast('Link disalin.'), () => toast('Link tidak bisa disalin.'));
+
+function play(v) {
+  playing = v;
+  $('player').hidden = false;
+  $('nowTitle').textContent = v.title || 'Video dari link';
+  $('nowBy').textContent = [v.uploader, v.duration && fmtTime(v.duration)].filter(Boolean).join('  ·  ');
+  $('nowLink').value = linkOf(v.vid);
+  const f = el('iframe');
+  f.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+  f.allowFullscreen = true;
+  f.referrerPolicy = 'strict-origin-when-cross-origin';
+  f.title = 'Pemutar YouTube';
+  f.src = `https://www.youtube.com/embed/${v.vid}?autoplay=1&enablejsapi=1&rel=0&origin=${encodeURIComponent(location.origin)}`;
+  // Pemutar baru melaporkan kesalahan setelah disapa.
+  f.onload = () => f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), 'https://www.youtube.com');
+  $('screen').replaceChildren(f);
+  for (const h of hits) h.li.classList.toggle('on', h.vid === v.vid);
+  markAdded();
+}
+function stopPlayer() {
+  playing = null;
+  $('screen').replaceChildren();
+  $('player').hidden = true;
+  for (const h of hits) h.li.classList.remove('on');
+}
+addEventListener('message', (e) => {
+  if (e.origin !== 'https://www.youtube.com' || e.source !== $('screen').querySelector('iframe')?.contentWindow) return;
+  let m;
+  try { m = JSON.parse(e.data); } catch { return; }
+  if (m.event === 'onError') {
+    $('screen').replaceChildren(el('p', '', 'Video ini tidak bisa diputar di sini. Buka di jendela YouTube untuk mendengarkannya. Download tetap bisa dicoba.'));
+  }
+});
+$('nowAdd').onclick = () => insertLinks(linkOf(playing.vid));
+$('nowCopy').onclick = () => copy(playing.vid);
+$('nowOpen').onclick = () => {
+  const { vid } = playing;
+  $('screen').replaceChildren(el('p', '', 'Diputar di jendela YouTube.'));
+  invoke('open_youtube', { video: vid }).catch(toast);
+};
+$('nowClose').onclick = stopPlayer;
+$('nowLink').onfocus = (e) => e.target.select();
+
+function hitRow(v) {
+  const li = el('li', 'item hit');
+  const pic = el('button', 'play');
+  pic.setAttribute('aria-label', 'Putar ' + v.title);
+  const img = el('img', 'thumb');
+  img.alt = '';
+  img.src = `https://i.ytimg.com/vi/${v.vid}/mqdefault.jpg`;
+  pic.append(img);
+  if (v.duration) pic.append(el('span', '', fmtTime(v.duration)));
+  const mid = el('div');
+  const info = el('div', 'info');
+  info.append(el('span', '', [v.uploader, v.views && fmtViews(v.views)].filter(Boolean).join('  ·  ')));
+  mid.append(el('div', 'title', v.title), info);
+  const act = el('div', 'act');
+  const c = el('button', '', 'Salin link');
+  v.add = el('button', '', 'Tambah ke daftar');
+  act.append(c, v.add);
+  pic.onclick = () => play(v);
+  c.onclick = () => copy(v.vid);
+  v.add.onclick = () => insertLinks(linkOf(v.vid));
+  li.append(pic, mid, act);
+  li.classList.toggle('on', playing?.vid === v.vid);
+  v.li = li;
+  return li;
+}
+function hint(text) { $('hint').textContent = text; $('hint').hidden = !text; }
+
+async function runSearch(q, count) {
+  if (find.id) invoke('cancel_job', { id: find.id });
+  const id = `${runId}s${findSeq++}`;
+  const more = q === find.q && count > find.count;
+  find = { q, count, id };
+  if (!more) { hits = []; $('results').replaceChildren(); hint('Mencari di YouTube…'); }
+  const btn = $('results').querySelector('.moreHits');
+  if (btn) { btn.disabled = true; btn.textContent = 'Memuat…'; }
+  try {
+    const r = await invoke('search', { id, query: q, count });
+    if (find.id !== id) return;
+    const have = new Set(hits.map((h) => h.vid));
+    const fresh = r.items.filter((v) => /^[\w-]{11}$/.test(v.id || '') && !have.has(v.id)).map((v) => ({ ...v, vid: v.id }));
+    btn?.parentElement.remove();
+    hits.push(...fresh);
+    $('results').append(...fresh.map(hitRow));
+    hint(hits.length ? '' : 'Tidak ada hasil. Coba kata kunci lain.');
+    if (fresh.length && count < 200) {
+      const li = el('li'), b = el('button', 'moreHits', 'Muat lebih banyak');
+      b.onclick = () => runSearch(q, count + 20);
+      li.append(b);
+      $('results').append(li);
+    }
+    markAdded();
+  } catch (e) {
+    if (find.id !== id) return;
+    if (btn) { btn.disabled = false; btn.textContent = 'Muat lebih banyak'; find.count = count - 20; toast(explain(e)); } else hint(explain(e));
+  }
+  if (find.id === id) find.id = '';
+}
+$('find').onsubmit = (e) => {
+  e.preventDefault();
+  const q = $('q').value.trim();
+  if (!q) return;
+  const src = findLinks(q)[0] && classify(findLinks(q)[0]);
+  if (!src) return runSearch(q, 20);
+  const vid = src.vid || (() => { try { return videoId(new URL(findLinks(q)[0])); } catch { return ''; } })();
+  if (/^[\w-]{11}$/.test(vid)) play({ vid });
+  else toast('Link ini bukan satu video. Tempel di daftar link untuk mengunduhnya.');
+};
 
 $('go').onclick = () => {
   const opt = { fmt: cfg.format, quality: cfg[cfg.format] || 'best', folder: cfg.folder, tags: cfg.tags, useSub: cfg.subfolder };
@@ -269,8 +446,8 @@ $('go').onclick = () => {
     else if (it.many) lists.push(it);
   }
   if (same || bad) toast([same && `${same} link sudah ada di antrean.`, bad && `${bad} link tidak valid.`].filter(Boolean).join(' '));
-  $('links').value = '';
-  readLinks();
+  else if ($('queue').hidden) toast(`${links.length} link masuk antrean.`);
+  clearRows();
   pump();
   (async () => { for (const it of lists) if (it.s === 'read') await openList(it); })();
 };
@@ -333,7 +510,8 @@ $('update').onclick = () => {
 
 document.querySelector('#empty .wave').style.setProperty('--mask', masks[4]);
 invoke('load_config').then((c) => { Object.assign(cfg, c); showForm(); });
-readLinks();
+clearRows();
+showTab('queue');
 summary();
 engine(false);
-$('links').focus();
+inputs()[0].focus();

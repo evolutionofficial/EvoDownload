@@ -9,7 +9,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -259,6 +259,7 @@ fn collect(v: &Value, out: &mut Vec<Value>) {
         } else if let Some(url) = e["url"].as_str().or(e["webpage_url"].as_str()) {
             out.push(json!({
                 "url": url, "id": e["id"], "title": e["title"], "duration": e["duration"],
+                "views": e["view_count"],
                 "uploader": e["uploader"].as_str().or(e["channel"].as_str()),
             }));
         }
@@ -269,10 +270,38 @@ fn collect(v: &Value, out: &mut Vec<Value>) {
 #[tauri::command(async)]
 fn expand(app: AppHandle, id: String, url: String) -> Result<Value, String> {
     check_url(&url)?;
+    list_videos(&app, &id, &url)
+}
+
+#[tauri::command(async)]
+fn search(app: AppHandle, id: String, query: String, count: u32) -> Result<Value, String> {
+    list_videos(&app, &id, &format!("ytsearch{}:{query}", count.clamp(1, 200)))
+}
+
+/// Jendela YouTube asli, untuk video yang pemiliknya melarang pemutaran di luar YouTube.
+#[tauri::command(async)]
+fn open_youtube(app: AppHandle, video: String) -> Result<(), String> {
+    if video.is_empty() || !video.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("Video tidak valid.".into());
+    }
+    let url: tauri::Url = format!("https://www.youtube.com/watch?v={video}").parse().unwrap();
+    if let Some(w) = app.get_webview_window("youtube") {
+        w.navigate(url).map_err(|e| e.to_string())?;
+        return w.set_focus().map_err(|e| e.to_string());
+    }
+    WebviewWindowBuilder::new(&app, "youtube", WebviewUrl::External(url))
+        .title("YouTube")
+        .inner_size(1100.0, 720.0)
+        .build()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn list_videos(app: &AppHandle, id: &str, target: &str) -> Result<Value, String> {
     let mut c = ytdlp()?;
-    c.args(["--flat-playlist", "--yes-playlist", "-J", "--"]).arg(&url);
+    c.args(["--flat-playlist", "--yes-playlist", "-J", "--"]).arg(target);
     let mut text = String::new();
-    let (ok, cancelled, err) = run(&app, &id, c, None, |l| {
+    let (ok, cancelled, err) = run(app, id, c, None, |l| {
         if l.starts_with('{') {
             text = l.into();
         }
@@ -365,8 +394,13 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Jobs::default())
         .invoke_handler(tauri::generate_handler![
-            start_job, cancel_job, expand, load_config, save_config, pick_folder, open_folder, reveal, engine
+            start_job, cancel_job, expand, search, open_youtube, load_config, save_config, pick_folder, open_folder, reveal, engine
         ])
+        .on_window_event(|w, e| {
+            if w.label() == "main" && matches!(e, tauri::WindowEvent::Destroyed) {
+                w.app_handle().exit(0);
+            }
+        })
         .build(tauri::generate_context!())
         .expect("Evo Download gagal dibuka")
         .run(|app, e| {

@@ -9,7 +9,8 @@
 <section class="side">
   <h1>Evo Download</h1>
   <div class="paste">
-    <textarea id="links" spellcheck="false" aria-label="Link YouTube" placeholder="Tempel link YouTube di sini.&#10;Boleh satu, boleh ratusan.&#10;Link playlist dan channel juga bisa."></textarea>
+    <div class="rows" id="rows"></div>
+    <button class="more" id="more">+ Tambah link</button>
     <footer><span id="found"></span><button id="wipe" hidden>Kosongkan</button></footer>
   </div>
   <div class="group">
@@ -29,6 +30,30 @@
   <button class="go" id="go" disabled>Download</button>
 </section>
 <main class="main">
+  <nav class="tabs" role="tablist">
+    <button role="tab" id="tabQueue" aria-controls="queue">Antrean <span id="badge" hidden></span></button>
+    <button role="tab" id="tabSearch" aria-controls="search">Cari YouTube</button>
+  </nav>
+  <section class="view" id="search" role="tabpanel" hidden>
+    <form class="find" id="find">
+      <input id="q" type="search" autocomplete="off" spellcheck="false" placeholder="Judul lagu, artis, atau tempel link untuk memutar" aria-label="Cari di YouTube">
+      <button id="seek">Cari</button>
+    </form>
+    <div class="player" id="player" hidden>
+      <div class="screen" id="screen"></div>
+      <div class="now">
+        <h2 id="nowTitle"></h2><p id="nowBy"></p>
+        <input id="nowLink" readonly aria-label="Link video">
+        <div class="tools">
+          <button class="hot" id="nowAdd"></button><button id="nowCopy">Salin link</button>
+          <button id="nowOpen">Buka di jendela YouTube</button><button id="nowClose">Tutup</button>
+        </div>
+      </div>
+    </div>
+    <ul class="list" id="results"></ul>
+    <p class="hint" id="hint">Hasil pencarian muncul di sini. Putar dulu untuk memastikan lagunya, lalu tambahkan ke daftar link.</p>
+  </section>
+  <section class="view" id="queue" role="tabpanel">
   <header class="head" id="head" hidden>
     <div><div class="count" id="count"></div><p id="detail"></p></div>
     <div class="tools">
@@ -43,8 +68,9 @@
   <div class="empty" id="empty">
     <div class="wave"></div>
     <h2>Antrean masih kosong</h2>
-    <p>Tekan Ctrl+V di mana saja untuk menempel link, pilih format, lalu Download.</p>
+    <p>Tekan Ctrl+V untuk menempel link, atau temukan lagunya di Cari YouTube.</p>
   </div>
+  </section>
   <footer class="engine" id="engine"><span id="version"></span><div><button id="openFolder">Buka folder simpan</button> <button id="update">Perbarui yt-dlp</button></div></footer>
 </main>
 <div class="toast" id="toast" role="status"></div>
