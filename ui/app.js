@@ -248,7 +248,7 @@ function addRow(value = '') {
   input.oninput = readLinks;
   input.onkeydown = (e) => {
     if (e.key !== 'Enter') return;
-    if (e.ctrlKey) return $('go').click();
+    if (e.ctrlKey || e.metaKey) return $('go').click();
     (inputs().find((i) => !i.value.trim()) || addRow()).focus();
   };
   const x = el('button', '', '✕');
@@ -302,6 +302,7 @@ $('more').onclick = () => addRow().focus();
 $('wipe').onclick = () => { clearRows(); inputs()[0].focus(); };
 
 /* ---------- Cari & putar YouTube ---------- */
+let playerOrigin = '';
 let hits = [], playing = null, find = { q: '', count: 0, id: '' }, findSeq = 0;
 const linkOf = (vid) => `https://www.youtube.com/watch?v=${vid}`;
 const fmtViews = (n) => new Intl.NumberFormat('id', { notation: 'compact' }).format(n) + ' x ditonton';
@@ -322,7 +323,20 @@ function markAdded() {
   for (const h of hits) mark(h.add, h.vid);
   if (playing) mark($('nowAdd'), playing.vid);
 }
-const copy = (vid) => navigator.clipboard.writeText(linkOf(vid)).then(() => toast('Link disalin.'), () => toast('Link tidak bisa disalin.'));
+async function copy(vid) {
+  const text = linkOf(vid);
+  try { await navigator.clipboard.writeText(text); } catch {
+    // WebView di Mac tidak selalu membuka API clipboard.
+    const t = el('textarea');
+    t.value = text;
+    document.body.append(t);
+    t.select();
+    const ok = document.execCommand('copy');
+    t.remove();
+    if (!ok) return toast('Link tidak bisa disalin.');
+  }
+  toast('Link disalin.');
+}
 
 function play(v) {
   playing = v;
@@ -333,11 +347,8 @@ function play(v) {
   const f = el('iframe');
   f.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
   f.allowFullscreen = true;
-  f.referrerPolicy = 'strict-origin-when-cross-origin';
   f.title = 'Pemutar YouTube';
-  f.src = `https://www.youtube.com/embed/${v.vid}?autoplay=1&enablejsapi=1&rel=0&origin=${encodeURIComponent(location.origin)}`;
-  // Pemutar baru melaporkan kesalahan setelah disapa.
-  f.onload = () => f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), 'https://www.youtube.com');
+  f.src = `${playerOrigin}/player?v=${v.vid}`;
   $('screen').replaceChildren(f);
   for (const h of hits) h.li.classList.toggle('on', h.vid === v.vid);
   markAdded();
@@ -349,7 +360,7 @@ function stopPlayer() {
   for (const h of hits) h.li.classList.remove('on');
 }
 addEventListener('message', (e) => {
-  if (e.origin !== 'https://www.youtube.com' || e.source !== $('screen').querySelector('iframe')?.contentWindow) return;
+  if (e.origin !== playerOrigin || e.source !== $('screen').querySelector('iframe')?.contentWindow) return;
   let m;
   try { m = JSON.parse(e.data); } catch { return; }
   if (m.event === 'onError') {
@@ -510,6 +521,8 @@ $('update').onclick = () => {
 
 document.querySelector('#empty .wave').style.setProperty('--mask', masks[4]);
 invoke('load_config').then((c) => { Object.assign(cfg, c); showForm(); });
+if (/Mac/.test(navigator.platform)) $('pasteKey').textContent = 'Cmd+V';
+invoke('player_port').then((p) => { playerOrigin = `http://localhost:${p}`; });
 clearRows();
 showTab('queue');
 summary();

@@ -1,18 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod platform;
+mod player;
+
+use platform::{bin, kill_tree};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
-
-const NO_WINDOW: u32 = 0x0800_0000;
 
 struct Proc {
     pid: u32,
@@ -45,27 +46,22 @@ struct JobEvent {
     data: Value,
 }
 
-/// Cari folder `tools` di samping exe, atau di folder induknya (saat dev).
-fn tools_dir() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    exe.ancestors()
-        .skip(1)
-        .map(|p| p.join("tools"))
-        .find(|p| p.join("yt-dlp.exe").is_file())
-        .ok_or_else(|| "Folder tools berisi yt-dlp.exe tidak ditemukan di samping aplikasi.".into())
+fn tools_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    platform::tools_dir(&data).ok_or_else(|| "Folder tools berisi yt-dlp tidak ditemukan. Pasang ulang aplikasinya.".into())
 }
 
-fn ytdlp() -> Result<Command, String> {
-    let dir = tools_dir()?;
-    let mut c = Command::new(dir.join("yt-dlp.exe"));
-    c.creation_flags(NO_WINDOW)
-        .stdin(Stdio::null())
+fn ytdlp(app: &AppHandle) -> Result<Command, String> {
+    let dir = tools_dir(app)?;
+    let mut c = Command::new(dir.join(bin("yt-dlp")));
+    platform::prepare(&mut c);
+    c.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .args(["--ignore-config", "--encoding", "utf-8", "--socket-timeout", "20"])
         .arg("--ffmpeg-location")
         .arg(&dir);
-    let node = dir.join("node.exe");
+    let node = dir.join(bin("node"));
     c.arg("--js-runtimes");
     c.arg(if node.is_file() { format!("node:{}", node.display()) } else { "node".into() });
     Ok(c)
@@ -77,15 +73,6 @@ fn check_url(url: &str) -> Result<(), String> {
     } else {
         Err("Link tidak valid.".into())
     }
-}
-
-fn kill_tree(pid: u32) {
-    let _ = Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .creation_flags(NO_WINDOW)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
 }
 
 /// Jalankan proses, kirim tiap baris stdout ke `on_line`. Hasil: (sukses, dibatalkan, stderr).
@@ -170,7 +157,7 @@ fn download(app: &AppHandle, job: &Job) -> Result<Option<PathBuf>, String> {
     let tmp = dir.join(format!(".evo-{}", job.id));
     fs::create_dir_all(&tmp).map_err(|e| format!("Folder simpan tidak bisa dipakai: {e}"))?;
 
-    let mut c = ytdlp()?;
+    let mut c = ytdlp(app)?;
     c.args(["--no-playlist", "--windows-filenames", "--no-mtime", "--newline", "--progress"])
         .args(["--progress-delta", "0.3", "--concurrent-fragments", "4"])
         .args(["--progress-template", "download:EVOPROG%(progress.{downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j"])
@@ -298,7 +285,7 @@ fn open_youtube(app: AppHandle, video: String) -> Result<(), String> {
 }
 
 fn list_videos(app: &AppHandle, id: &str, target: &str) -> Result<Value, String> {
-    let mut c = ytdlp()?;
+    let mut c = ytdlp(app)?;
     c.args(["--flat-playlist", "--yes-playlist", "-J", "--"]).arg(target);
     let mut text = String::new();
     let (ok, cancelled, err) = run(app, id, c, None, |l| {
@@ -356,7 +343,7 @@ fn pick_folder(app: AppHandle, window: tauri::WebviewWindow, current: String) ->
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
     fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    Command::new("explorer").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    platform::open_folder(&path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -364,37 +351,42 @@ fn reveal(path: String) -> Result<(), String> {
     if !Path::new(&path).is_file() {
         return Err("File sudah dipindah atau dihapus.".into());
     }
-    Command::new("explorer")
-        .raw_arg(format!("/select,\"{path}\""))
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    platform::reveal(&path).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
-fn engine(update: bool) -> Result<String, String> {
-    let dir = tools_dir()?;
-    for t in ["ffmpeg.exe", "ffprobe.exe"] {
-        if !dir.join(t).is_file() {
+fn engine(app: AppHandle, update: bool) -> Result<String, String> {
+    let dir = tools_dir(&app)?;
+    for t in [bin("ffmpeg"), bin("ffprobe")] {
+        if !dir.join(&t).is_file() {
             return Err(format!("{t} tidak ada di folder tools."));
         }
     }
     if update {
-        let o = ytdlp()?.arg("-U").output().map_err(|e| e.to_string())?;
+        let o = ytdlp(&app)?.arg("-U").output().map_err(|e| e.to_string())?;
         if !o.status.success() {
             return Err(last_error(&String::from_utf8_lossy(&o.stderr)));
         }
     }
-    let o = ytdlp()?.arg("--version").output().map_err(|e| e.to_string())?;
+    let o = ytdlp(&app)?.arg("--version").output().map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&o.stdout).trim().into())
 }
 
+#[tauri::command]
+fn player_port(port: State<PlayerPort>) -> u16 {
+    port.0
+}
+
+struct PlayerPort(u16);
+
 fn main() {
+    let port = player::serve().unwrap_or(0);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Jobs::default())
+        .manage(PlayerPort(port))
         .invoke_handler(tauri::generate_handler![
-            start_job, cancel_job, expand, search, open_youtube, load_config, save_config, pick_folder, open_folder, reveal, engine
+            start_job, cancel_job, expand, search, open_youtube, player_port, load_config, save_config, pick_folder, open_folder, reveal, engine
         ])
         .on_window_event(|w, e| {
             if w.label() == "main" && matches!(e, tauri::WindowEvent::Destroyed) {

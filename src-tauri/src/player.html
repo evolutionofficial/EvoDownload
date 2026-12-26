@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8"><title>Pemutar</title>
+<style>html,body,iframe{margin:0;width:100%;height:100%;border:0;background:#000;display:block;overflow:hidden}</style></head>
+<body><script>
+const v = new URLSearchParams(location.search).get('v') || '';
+if (/^[\w-]{11}$/.test(v)) {
+  const YT = 'https://www.youtube.com';
+  const f = document.createElement('iframe');
+  f.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+  f.allowFullscreen = true;
+  f.title = 'Pemutar YouTube';
+  f.src = `${YT}/embed/${v}?autoplay=1&enablejsapi=1&rel=0&playsinline=1&origin=${encodeURIComponent(location.origin)}`;
+  // Pemutar baru melaporkan kesalahan setelah disapa.
+  f.onload = () => f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), YT);
+  addEventListener('message', (e) => { if (e.origin === YT && e.source === f.contentWindow) parent.postMessage(e.data, '*'); });
+  document.body.append(f);
+}
+</script></body></html>
