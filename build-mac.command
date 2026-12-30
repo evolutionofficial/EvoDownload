@@ -71,6 +71,7 @@ echo "yt-dlp $("$T/yt-dlp" --version)"
 say_step "Mengompilasi (pertama kali bisa beberapa menit)"
 export MACOSX_DEPLOYMENT_TARGET=13.5
 (cd src-tauri && cargo build --release --locked --target "$TARGET")
+(cd suno-engine && cargo build --release --locked --target "$TARGET")
 
 say_step "Menyusun Evo Download.app"
 APP="dist-mac/Evo Download.app"
@@ -78,6 +79,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/tools"
 cp src-tauri/Info.plist "$APP/Contents/"
 cp "src-tauri/target/$TARGET/release/evo-download" "$APP/Contents/MacOS/"
+cp "suno-engine/target/$TARGET/release/suno-engine" "dist-mac/suno-engine"
+chmod +x "dist-mac/suno-engine"
 cp src-tauri/icons/icon.icns "$APP/Contents/Resources/"
 cp "$T"/{yt-dlp,ffmpeg,ffprobe,node} "$APP/Contents/Resources/tools/"
 # Tanda tangan lokal: wajib agar aplikasi bisa jalan di chip Apple.
@@ -85,6 +88,7 @@ codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
 
 say_step "Selesai"
-echo "Aplikasi: $PWD/$APP"
+echo "Aplikasi   : $PWD/$APP"
+echo "Suno Engine: $PWD/dist-mac/suno-engine"
 echo "Seret ke folder Applications, lalu buka."
 open -R "$APP"

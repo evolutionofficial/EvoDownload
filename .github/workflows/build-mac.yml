@@ -1,0 +1,97 @@
+name: Build macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src-tauri/**'
+      - 'suno-engine/**'
+      - 'ui/**'
+      - '.github/workflows/build-mac.yml'
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.5'
+      TARGET: aarch64-apple-darwin
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Download macOS tools (yt-dlp, ffmpeg, ffprobe, node)
+        run: |
+          set -euo pipefail
+          T="tools-mac/$TARGET"
+          mkdir -p "$T"
+          W="$(mktemp -d)"
+          trap 'rm -rf "$W"' EXIT
+
+          get() { curl -fL --retry 3 -sS -o "$2" "$1"; }
+          check() {
+            [ -n "$2" ] && [ "$(shasum -a 256 "$1" | cut -d' ' -f1)" = "$2" ]
+          }
+
+          R="https://github.com/yt-dlp/yt-dlp/releases/latest/download"
+          get "$R/yt-dlp_macos" "$W/yt-dlp"
+          check "$W/yt-dlp" "$(curl -fsSL "$R/SHA2-256SUMS" | awk '$2 == "yt-dlp_macos" {print $1}')"
+          chmod +x "$W/yt-dlp" && mv "$W/yt-dlp" "$T/"
+
+          for n in ffmpeg ffprobe; do
+            U="$(curl -fsSL -r 0-0 -o /dev/null -w '%{url_effective}' "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/$n.zip")"
+            get "$U" "$W/$n.zip"
+            check "$W/$n.zip" "$(curl -fsSL "$U.sha256" | grep -oE '[0-9a-f]{64}' | sed -n 1p)"
+            unzip -oq "$W/$n.zip" -d "$W/$n-zip"
+            chmod +x "$W/$n-zip/$n" && mv "$W/$n-zip/$n" "$T/"
+          done
+
+          R="https://nodejs.org/dist/latest-v24.x"
+          read -r SUM NAME <<< "$(curl -fsSL "$R/SHASUMS256.txt" | grep 'darwin-arm64.tar.gz')"
+          get "$R/$NAME" "$W/$NAME"
+          check "$W/$NAME" "$SUM"
+          tar -xzf "$W/$NAME" -C "$W"
+          mv "$W/${NAME%.tar.gz}/bin/node" "$T/"
+
+      - name: Build Evo Download (Tauri)
+        working-directory: src-tauri
+        run: cargo build --release --locked --target "$TARGET"
+
+      - name: Build suno-engine (CLI)
+        working-directory: suno-engine
+        run: cargo build --release --locked --target "$TARGET"
+
+      - name: Package Evo Download.app & suno-engine
+        run: |
+          set -euo pipefail
+          T="tools-mac/$TARGET"
+          APP="dist-mac/Evo Download.app"
+          rm -rf dist-mac
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/tools"
+          cp src-tauri/Info.plist "$APP/Contents/"
+          cp "src-tauri/target/$TARGET/release/evo-download" "$APP/Contents/MacOS/"
+          cp src-tauri/icons/icon.icns "$APP/Contents/Resources/"
+          cp "$T"/{yt-dlp,ffmpeg,ffprobe,node} "$APP/Contents/Resources/tools/"
+          codesign --force --sign - "$APP"
+          codesign --verify --strict "$APP"
+
+          cp "suno-engine/target/$TARGET/release/suno-engine" "dist-mac/suno-engine"
+          chmod +x "dist-mac/suno-engine"
+          codesign --force --sign - "dist-mac/suno-engine"
+
+          (cd dist-mac && ditto -c -k --keepParent "Evo Download.app" "../EvoDownload-macOS-arm64.zip")
+          (cd dist-mac && zip -q "../suno-engine-macOS-arm64.zip" "suno-engine")
+
+      - name: Upload Evo Download macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EvoDownload-macOS-arm64
+          path: |
+            EvoDownload-macOS-arm64.zip
+            suno-engine-macOS-arm64.zip
+          retention-days: 30
