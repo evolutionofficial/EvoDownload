@@ -2,6 +2,7 @@
 
 mod platform;
 mod player;
+mod suno;
 
 use platform::{bin, kill_tree};
 use serde::{Deserialize, Serialize};
@@ -11,12 +12,14 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 
 struct Proc {
-    pid: u32,
+    pid: Option<u32>,
+    cancel: Option<Arc<AtomicBool>>,
     tmp: Option<PathBuf>,
     cancelled: bool,
 }
@@ -37,6 +40,7 @@ struct Job {
     format: String,
     quality: String,
     tags: bool,
+    cookies: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -67,6 +71,18 @@ fn ytdlp(app: &AppHandle) -> Result<Command, String> {
     Ok(c)
 }
 
+fn valid_browser(b: &str) -> Option<&str> {
+    match b.trim().to_ascii_lowercase().as_str() {
+        "chrome" => Some("chrome"),
+        "edge" => Some("edge"),
+        "firefox" => Some("firefox"),
+        "brave" => Some("brave"),
+        "opera" => Some("opera"),
+        "safari" => Some("safari"),
+        _ => None,
+    }
+}
+
 fn check_url(url: &str) -> Result<(), String> {
     if url.starts_with("https://") || url.starts_with("http://") {
         Ok(())
@@ -87,7 +103,7 @@ fn run(
     let mut child = {
         let mut map = jobs.0.lock().unwrap();
         let child = cmd.spawn().map_err(|e| format!("yt-dlp tidak bisa dijalankan: {e}"))?;
-        map.insert(id.into(), Proc { pid: child.id(), tmp, cancelled: false });
+        map.insert(id.into(), Proc { pid: Some(child.id()), cancel: None, tmp, cancelled: false });
         child
     };
     let mut err = child.stderr.take().unwrap();
@@ -157,7 +173,53 @@ fn download(app: &AppHandle, job: &Job) -> Result<Option<PathBuf>, String> {
     let tmp = dir.join(format!(".evo-{}", job.id));
     fs::create_dir_all(&tmp).map_err(|e| format!("Folder simpan tidak bisa dipakai: {e}"))?;
 
+    let send = |kind, data| {
+        let _ = app.emit("job", JobEvent { id: job.id.clone(), kind, data });
+    };
+
+    if suno::is_suno_url(&job.url) {
+        let tdir = tools_dir(app)?;
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        {
+            let jobs = app.state::<Jobs>();
+            let mut map = jobs.0.lock().unwrap();
+            map.insert(
+                job.id.clone(),
+                Proc { pid: None, cancel: Some(cancel_flag.clone()), tmp: Some(tmp.clone()), cancelled: false },
+            );
+        }
+        let res = suno::run_download(
+            &tdir,
+            &tmp,
+            &job.url,
+            &job.format,
+            &job.quality,
+            job.tags,
+            cancel_flag,
+            send,
+            |pid| {
+                let jobs = app.state::<Jobs>();
+                let mut map = jobs.0.lock().unwrap();
+                if let Some(p) = map.get_mut(&job.id) {
+                    p.pid = pid;
+                }
+            },
+        );
+        let cancelled = app.state::<Jobs>().0.lock().unwrap().remove(&job.id).is_some_and(|p| p.cancelled);
+        let out = match res {
+            Ok(_) if cancelled => Ok(None),
+            Ok(Some(f)) => move_unique(&f, &dir).map(Some),
+            Ok(None) => Ok(None),
+            Err(e) => Err(e),
+        };
+        let _ = fs::remove_dir_all(&tmp);
+        return out;
+    }
+
     let mut c = ytdlp(app)?;
+    if let Some(browser) = job.cookies.as_deref().and_then(valid_browser) {
+        c.args(["--cookies-from-browser", browser]);
+    }
     c.args(["--no-playlist", "--windows-filenames", "--no-mtime", "--newline", "--progress"])
         .args(["--progress-delta", "0.3", "--concurrent-fragments", "4"])
         .args(["--progress-template", "download:EVOPROG%(progress.{downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j"])
@@ -189,9 +251,6 @@ fn download(app: &AppHandle, job: &Job) -> Result<Option<PathBuf>, String> {
     c.arg("--").arg(&job.url);
 
     let mut file: Option<PathBuf> = None;
-    let send = |kind, data| {
-        let _ = app.emit("job", JobEvent { id: job.id.clone(), kind, data });
-    };
     let res = run(app, &job.id, c, Some(tmp.clone()), |line| {
         let parse = |s: &str| serde_json::from_str::<Value>(s).unwrap_or(Value::Null);
         if let Some(s) = line.strip_prefix("EVOPROG") {
@@ -235,7 +294,12 @@ fn cancel_job(jobs: State<Jobs>, id: String) {
     let mut map = jobs.0.lock().unwrap();
     if let Some(p) = map.get_mut(&id) {
         p.cancelled = true;
-        kill_tree(p.pid);
+        if let Some(flag) = &p.cancel {
+            flag.store(true, Ordering::SeqCst);
+        }
+        if let Some(pid) = p.pid {
+            kill_tree(pid);
+        }
     }
 }
 
@@ -399,7 +463,12 @@ fn main() {
             if let tauri::RunEvent::Exit = e {
                 let mut map = app.state::<Jobs>().0.lock().unwrap().drain().collect::<Vec<_>>();
                 for (_, p) in &map {
-                    kill_tree(p.pid);
+                    if let Some(flag) = &p.cancel {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    if let Some(pid) = p.pid {
+                        kill_tree(pid);
+                    }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(if map.is_empty() { 0 } else { 300 }));
                 for (_, p) in map.drain(..) {

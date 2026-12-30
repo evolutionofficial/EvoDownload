@@ -7,7 +7,7 @@ const QUALITY = {
   mp3: [['320', '320 kbps'], ['192', '192 kbps']],
   mp4: [['best', 'Tertinggi'], ['1080', '1080p'], ['720', '720p']],
 };
-const cfg = { folder: '', format: 'mp3', mp3: '320', mp4: 'best', parallel: 3, tags: true, playlist: true, subfolder: true };
+const cfg = { folder: '', format: 'mp3', mp3: '320', mp4: 'best', parallel: 3, cookies: '', tags: true, playlist: true, subfolder: true };
 const items = new Map(); // id -> item, urut sesuai antrean
 let paused = false;
 let seq = 0;
@@ -71,14 +71,14 @@ function toast(text) {
 
 function explain(e) {
   e = String(e);
-  if (/not a bot|HTTP Error 429/i.test(e)) return 'YouTube membatasi permintaan sementara. Tunggu beberapa menit, lalu ulangi.';
-  if (/confirm your age|age.restricted/i.test(e)) return 'Video dibatasi umur dan perlu login, jadi tidak bisa diunduh.';
-  if (/private/i.test(e)) return 'Video ini privat.';
-  if (/members.only|join this channel/i.test(e)) return 'Video ini khusus member channel.';
-  if (/unavailable|removed|terminated|does not exist/i.test(e)) return 'Video tidak tersedia atau sudah dihapus.';
+  if (/not a bot|HTTP Error 429/i.test(e)) return 'Situs sumber membatasi permintaan sementara. Tunggu beberapa menit atau aktifkan Cookies browser, lalu ulangi.';
+  if (/confirm your age|age.restricted|login required|empty media response/i.test(e)) return 'Konten ini membutuhkan login. Pilih "Cookies browser" di panel kiri (mis. Chrome/Edge/Firefox), lalu ulangi.';
+  if (/private/i.test(e)) return 'Konten ini privat.';
+  if (/members.only|join this channel/i.test(e)) return 'Konten ini khusus member.';
+  if (/unavailable|removed|terminated|does not exist/i.test(e)) return 'Konten tidak tersedia atau sudah dihapus.';
   if (/getaddrinfo|resolve|timed out|10060|11001|connection/i.test(e)) return 'Koneksi internet terputus. Ulangi setelah tersambung.';
   if (/No space left|not enough space/i.test(e)) return 'Ruang di drive tujuan habis.';
-  if (/HTTP Error 403|signature|nsig|Requested format/i.test(e)) return 'YouTube berubah. Tekan "Perbarui yt-dlp" di bawah, lalu ulangi.';
+  if (/HTTP Error 403|signature|nsig|Requested format/i.test(e)) return 'Akses ditolak (403) atau format berubah. Coba aktifkan Cookies browser atau tekan "Perbarui yt-dlp".';
   return e.replace(/^ERROR:\s*/, '').slice(0, 220);
 }
 const permanent = (e) => /private|unavailable|removed|terminated|does not exist|confirm your age|members.only|not a bot|space|Unsupported URL|Folder/i.test(String(e));
@@ -196,7 +196,7 @@ function pump() {
     free--;
     it.busy = true;
     set(it, { s: 'start', p: 0, parts: 0 });
-    invoke('start_job', { job: { id: it.id, url: it.url, folder: it.folder, subfolder: it.sub || null, format: it.fmt, quality: it.quality, tags: it.tags } })
+    invoke('start_job', { job: { id: it.id, url: it.url, folder: it.folder, subfolder: it.sub || null, format: it.fmt, quality: it.quality, tags: it.tags, cookies: cfg.cookies || null } })
       .catch((e) => { it.busy = false; set(it, { s: 'error', err: explain(e) }); pump(); });
   }
 }
@@ -242,9 +242,9 @@ function addRow(value = '') {
   const row = el('div', 'link');
   const input = el('input');
   input.value = value;
-  input.placeholder = 'Tempel link YouTube';
+  input.placeholder = 'Tempel link (YouTube, TikTok, IG, X, dll.)';
   input.spellcheck = false;
-  input.setAttribute('aria-label', 'Link YouTube');
+  input.setAttribute('aria-label', 'Link video atau audio');
   input.oninput = readLinks;
   input.onkeydown = (e) => {
     if (e.key !== 'Enter') return;
@@ -475,6 +475,7 @@ function showForm() {
   $('quality').disabled = !q;
   $('quality').value = cfg[cfg.format] || 'best';
   $('parallel').value = cfg.parallel;
+  $('cookies').value = cfg.cookies || '';
   for (const k of ['tags', 'playlist', 'subfolder']) $(k).checked = cfg[k];
   $('folderName').textContent = cfg.folder.split(/[\\/]/).filter(Boolean).pop() || cfg.folder;
   $('folderPath').textContent = cfg.folder;
@@ -490,6 +491,7 @@ $('formats').onkeydown = (e) => {
 };
 $('quality').onchange = (e) => { cfg[cfg.format] = e.target.value; save(); };
 $('parallel').onchange = (e) => { cfg.parallel = +e.target.value; save(); pump(); };
+$('cookies').onchange = (e) => { cfg.cookies = e.target.value; save(); };
 for (const k of ['tags', 'playlist', 'subfolder']) $(k).onchange = (e) => { cfg[k] = e.target.checked; save(); };
 $('folder').onclick = async () => {
   const p = await invoke('pick_folder', { current: cfg.folder });

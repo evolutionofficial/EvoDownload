@@ -1,8 +1,12 @@
 /tools/
 /src-tauri/target/
 /src-tauri/gen/
+/suno-engine/target/
+/suno-engine.exe
 /Evo Download.exe
 /Evo Download lama.exe
 /tools-mac/
 /dist-mac/
 /*.zip
+/web/.wrangler/
+/web/node_modules/
